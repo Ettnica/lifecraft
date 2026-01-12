@@ -1,0 +1,1370 @@
+﻿import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { 
+  Zap, 
+  Trophy, 
+  Award, 
+  Target, 
+  Clock, 
+  Shield, 
+  Plus, 
+  CheckCircle, 
+  XCircle, 
+  Star, 
+  Coins, 
+  Calendar, 
+  ListTodo,
+  Sparkles,
+  Crown,
+  Flame,
+  Brain,
+  Heart,
+  Palette,
+  BookOpen,
+  Dumbbell,
+  Smartphone,
+  Moon,
+  TrophyIcon,
+  TrendingUp,
+  RotateCcw,
+  ChevronDown,
+  ChevronUp,
+  Link,
+  Tag,
+  Hash,
+  Type,
+  Edit3,
+  Trash2,
+  MessageCircle,
+  Truck,
+  Users,
+  Mountain,
+  Sun,
+  Hourglass
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+
+// Helper: format date as "01 января"
+const formatDeadline = (dateString) => {
+  if (!dateString) return '';
+  const date = new Date(dateString);
+  const day = date.getDate();
+  const months = [
+    'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'
+  ];
+  return `${day} ${months[date.getMonth()]}`;
+};
+
+// Helper: is deadline soon? (within 2 days)
+const isDeadlineSoon = (dateString) => {
+  if (!dateString) return false;
+  const now = new Date();
+  const deadline = new Date(dateString);
+  const diffTime = deadline - now;
+  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+  return diffDays <= 2 && diffDays >= 0;
+};
+
+// Helper: add days to date (returns ISO string)
+const addDays = (dateString, days) => {
+  const date = new Date(dateString);
+  date.setDate(date.getDate() + days);
+  return date.toISOString().split('T')[0];
+};
+
+// Preset event templates with full decomposition
+const eventTemplates = {
+  newOrder: {
+    name: "?? Новый заказ",
+    icon: Palette,
+    description: "Полный цикл выполнения заказа",
+    duration: 5,
+    steps: [
+      { title: "Изучить ТЗ", description: "Ознакомиться с ТЗ, вводными, референсами", xp: 20, coins: 15, stats: { intellect: 3 } },
+      { title: "Эскизы", description: "Создать 2–3 варианта эскизов", xp: 35, coins: 30, stats: { creativity: 5, mastery: 3 } },
+      { title: "Линейка", description: "Прорисовать финальный линейный рисунок", xp: 40, coins: 35, stats: { creativity: 6, mastery: 4 } },
+      { title: "Раскраска", description: "Выполнить цветовое решение", xp: 45, coins: 40, stats: { creativity: 7, mastery: 5 } },
+      { title: "Финал и сдача", description: "Доработать по фидбеку и сдать заказ", xp: 30, coins: 25, stats: { discipline: 4, willpower: 3 } }
+    ]
+  },
+  revisions: {
+    name: "??? Правки",
+    icon: Edit3,
+    description: "Внести правки по фидбеку",
+    duration: 2,
+    steps: [
+      { title: "Анализ правок", description: "Изучить комментарии и отметить изменения", xp: 15, coins: 10, stats: { intellect: 2 } },
+      { title: "Внести правки", description: "Выполнить изменения в работе", xp: 35, coins: 30, stats: { creativity: 4, mastery: 4 } }
+    ]
+  },
+  feedbackWait: {
+    name: "?? Ожидание фидбека",
+    icon: MessageCircle,
+    description: "Ждём ответа от клиента",
+    duration: 3,
+    steps: [
+      { title: "Напомнить о фидбеке", description: "Вежливо напомнить клиенту", xp: 10, coins: 5, stats: { discipline: 2 } }
+    ]
+  },
+  holiday: {
+    name: "?? Праздник / Гости",
+    icon: Users,
+    description: "День занят — все дедлайны сдвигаются",
+    duration: 1,
+    steps: [
+      { title: "Отдых и общение", description: "Провести время с близкими", xp: 25, coins: 20, stats: { energy: 3, willpower: 2 } }
+    ]
+  },
+  trip: {
+    name: "?? Уехала в горы",
+    icon: Mountain,
+    description: "Поездка — нет доступа к работе",
+    duration: 1,
+    steps: [
+      { title: "Отдых в природе", description: "Восстановить энергию", xp: 30, coins: 25, stats: { energy: 5 } }
+    ]
+  },
+  fullDay: {
+    name: "?? Занята весь день",
+    icon: Sun,
+    description: "Нет времени на креатив",
+    duration: 1,
+    steps: [
+      { title: "Выполнить минимум", description: "Только ежедневные и здоровье", xp: 15, coins: 10, stats: { discipline: 3 } }
+    ]
+  }
+};
+
+const App = () => {
+  // Game time state (resets at 3:00 AM)
+  const [gameTime, setGameTime] = useState(() => {
+    const now = new Date();
+    // Start from today at 00:00, but if it's past 03:00, use tomorrow
+    const baseDate = new Date(now);
+    baseDate.setHours(0, 0, 0, 0);
+    if (now.getHours() >= 3) {
+      baseDate.setDate(baseDate.getDate() + 1);
+    }
+    return {
+      date: baseDate.toISOString().split('T')[0],
+      nextReset: new Date(baseDate.getTime() + 3*60*60*1000).toISOString()
+    };
+  });
+
+  // Player state
+  const [player, setPlayer] = useState({
+    name: "Ettnica",
+    level: 1,
+    xp: 0,
+    xpToNext: 100,
+    coins: 50,
+    stats: {
+      willpower: 10,
+      intellect: 10,
+      mastery: 10,
+      discipline: 10,
+      energy: 10,
+      creativity: 10
+    }
+  });
+
+  // Quest types
+  const questTypes = {
+    daily: { name: "Ежедневный", icon: Clock, color: "bg-blue-500" },
+    side: { name: "Побочный", icon: Shield, color: "bg-green-500" },
+    main: { name: "Основной", icon: Target, color: "bg-purple-500" },
+    boss: { name: "Босс", icon: Trophy, color: "bg-red-500" },
+    event: { name: "Ивент", icon: Zap, color: "bg-yellow-600" }
+  };
+
+  // Rewards
+  const rewards = [
+    { id: 1, name: "30 мин сериала", cost: 20, category: "Развлечения" },
+    { id: 2, name: "Раскладывание пазла", cost: 25, category: "Релакс" },
+    { id: 3, name: "Апельсин/семечки", cost: 15, category: "Перекус" },
+    { id: 4, name: "Попкорн с фильмом", cost: 30, category: "Перекус" },
+    { id: 5, name: "45 мин в телефоне", cost: 35, category: "Развлечения" },
+    { id: 6, name: "Кофе с корицей", cost: 20, category: "Перекус" },
+    { id: 7, name: "Ванна с солью", cost: 40, category: "Релакс" },
+    { id: 8, name: "Музыка без отвлечений", cost: 25, category: "Релакс" }
+  ];
+
+  // Initial quests
+  const [quests, setQuests] = useState([
+    // Daily quests (reset daily at 03:00)
+    {
+      id: 'daily-1',
+      type: 'daily',
+      title: 'Сурья Намаскар',
+      description: 'Выполнить комплекс утренней йоги',
+      xp: 15,
+      coins: 10,
+      statBonus: { energy: 2 },
+      completed: false,
+      dueDate: new Date().toISOString().split('T')[0],
+      recurring: true,
+      healthRelated: true
+    },
+    {
+      id: 'daily-2',
+      type: 'daily',
+      title: 'Растяжка Шишонина',
+      description: 'Выполнить упражнения для шеи',
+      xp: 10,
+      coins: 5,
+      statBonus: { energy: 1 },
+      completed: false,
+      dueDate: new Date().toISOString().split('T')[0],
+      recurring: true,
+      healthRelated: true
+    },
+    {
+      id: 'daily-3',
+      type: 'daily',
+      title: 'Растяжка "Здоровая спина"',
+      description: 'Выполнить комплекс упражнений для спины',
+      xp: 10,
+      coins: 5,
+      statBonus: { energy: 1 },
+      completed: false,
+      dueDate: new Date().toISOString().split('T')[0],
+      recurring: true,
+      healthRelated: true
+    },
+    {
+      id: 'daily-4',
+      type: 'daily',
+      title: 'Без сахара на ночь',
+      description: 'Не есть сладкое после 19:00',
+      xp: 20,
+      coins: 15,
+      statBonus: { willpower: 3 },
+      completed: false,
+      dueDate: new Date().toISOString().split('T')[0],
+      recurring: true,
+      healthRelated: true
+    },
+    {
+      id: 'daily-5',
+      type: 'daily',
+      title: 'Лайки на Behance',
+      description: 'Поставить 10 лайков чужим работам для продвижения',
+      xp: 10,
+      coins: 5,
+      statBonus: { discipline: 1 },
+      completed: false,
+      dueDate: new Date().toISOString().split('T')[0],
+      recurring: true
+    },
+
+    // Side quests
+    {
+      id: 'side-1',
+      type: 'side',
+      title: 'Исследовать OGIS',
+      description: 'Найти 3 популярные программы OGIS и выбрать одну для изучения',
+      xp: 30,
+      coins: 25,
+      statBonus: { intellect: 4 },
+      completed: false,
+      dueDate: new Date(Date.now() + 3*24*60*60*1000).toISOString().split('T')[0]
+    },
+    {
+      id: 'side-2',
+      type: 'side',
+      title: 'Найти сборку AutoCAD',
+      description: 'Найти оптимальную сборку AutoCAD для планирования участков',
+      xp: 30,
+      coins: 25,
+      statBonus: { intellect: 4 },
+      completed: false,
+      dueDate: new Date(Date.now() + 3*24*60*60*1000).toISOString().split('T')[0]
+    },
+    {
+      id: 'side-3',
+      type: 'side',
+      title: 'Прогулка',
+      description: 'Затяжная прогулка (45+ минут)',
+      xp: 25,
+      coins: 20,
+      statBonus: { energy: 3 },
+      completed: false,
+      dueDate: new Date(Date.now() + 2*24*60*60*1000).toISOString().split('T')[0],
+      flexible: true,
+      healthRelated: true
+    },
+
+    // Main quests - Tabletop Game
+    {
+      id: 'main-1',
+      type: 'main',
+      title: 'Правила настольной игры: Часть 1',
+      description: 'Написать введение и основные правила (500 слов)',
+      xp: 50,
+      coins: 40,
+      statBonus: { creativity: 5, discipline: 3 },
+      completed: false,
+      dueDate: new Date(Date.now() + 5*24*60*60*1000).toISOString().split('T')[0],
+      chain: 'tabletop',
+      order: 1
+    },
+
+    // Main quests - Adygea Guidebook
+    {
+      id: 'main-2',
+      type: 'main',
+      title: 'Список объектов Адыгеи',
+      description: 'Составить список из 20 ключевых объектов для путеводителя',
+      xp: 40,
+      coins: 30,
+      statBonus: { intellect: 4, creativity: 3 },
+      completed: false,
+      dueDate: new Date(Date.now() + 4*24*60*60*1000).toISOString().split('T')[0],
+      chain: 'adygea',
+      order: 1
+    },
+
+    // Boss quest
+    {
+      id: 'boss-1',
+      type: 'boss',
+      title: 'Неделя без прокрастинации',
+      description: 'Выполнить минимум 4 ежедневных квеста каждый день в течение недели',
+      xp: 150,
+      coins: 100,
+      statBonus: { willpower: 10, discipline: 8 },
+      completed: false,
+      dueDate: new Date(Date.now() + 7*24*60*60*1000).toISOString().split('T')[0]
+    }
+  ]);
+
+  const [completedQuests, setCompletedQuests] = useState([]);
+  const [activeTab, setActiveTab] = useState('quests');
+  const [selectedReward, setSelectedReward] = useState(null);
+  const [notifications, setNotifications] = useState([]);
+  
+  // Event creation state
+  const [newEvent, setNewEvent] = useState({
+    title: '',
+    description: '',
+    xp: 30,
+    coins: 20,
+    duration: 1,
+    template: 'custom',
+    chainName: '',
+    isChain: false,
+    steps: []
+  });
+  const [editingEvent, setEditingEvent] = useState(null);
+
+  // Game time update (simulates 3:00 AM reset)
+  useEffect(() => {
+    const updateGameTime = () => {
+      const now = new Date();
+      const resetTime = new Date(gameTime.nextReset);
+      
+      if (now >= resetTime) {
+        // Day reset!
+        const newDate = new Date(resetTime);
+        newDate.setDate(newDate.getDate() + 1);
+        const nextReset = new Date(newDate);
+        nextReset.setHours(3, 0, 0, 0);
+        
+        setGameTime({
+          date: newDate.toISOString().split('T')[0],
+          nextReset: nextReset.toISOString()
+        });
+        
+        // Reset daily quests: uncomplete & update due date
+        setQuests(prev => prev.map(q => 
+          q.type === 'daily' 
+            ? { 
+                ...q, 
+                completed: false, 
+                dueDate: newDate.toISOString().split('T')[0] 
+              }
+            : q
+        ));
+        
+        // Add notification
+        setNotifications(prev => [
+          { id: Date.now(), message: `?? Новый игровой день: ${formatDeadline(newDate.toISOString().split('T')[0])}`, type: 'success' },
+          ...prev
+        ]);
+      }
+    };
+
+    const timer = setInterval(updateGameTime, 1000); // Check every second
+    return () => clearInterval(timer);
+  }, [gameTime.nextReset]);
+
+  // Calculate time until next reset
+  const timeUntilReset = () => {
+    const now = new Date();
+    const reset = new Date(gameTime.nextReset);
+    const diff = reset - now;
+    
+    if (diff <= 0) return { hours: 0, minutes: 0, seconds: 0 };
+    
+    const hours = Math.floor(diff / (1000 * 60 * 60));
+    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+    
+    return { hours, minutes, seconds };
+  };
+
+  // Level up logic
+  const calculateXpToNext = useCallback((level) => 100 + (level - 1) * 50, []);
+  
+  const checkLevelUp = useCallback((currentXp, currentLevel) => {
+    const xpToNext = calculateXpToNext(currentLevel);
+    return currentXp >= xpToNext 
+      ? { level: currentLevel + 1, xp: currentXp - xpToNext, xpToNext: calculateXpToNext(currentLevel + 1) }
+      : null;
+  }, [calculateXpToNext]);
+
+  // Shift deadlines for non-daily, non-health quests
+  const shiftDeadlines = useCallback((days) => {
+    if (days <= 0) return;
+    
+    setQuests(prev => prev.map(q => {
+      // Skip dailies and health-related quests
+      if (q.type === 'daily' || q.healthRelated) return q;
+      
+      return { ...q, dueDate: addDays(q.dueDate, days) };
+    }));
+    
+    // Add notification
+    setNotifications(prev => [
+      { id: Date.now(), message: `Дедлайны квестов сдвинуты на ${days} ${days === 1 ? 'день' : days < 5 ? 'дня' : 'дней'}`, type: 'info' },
+      ...prev
+    ]);
+  }, []);
+
+  // Complete a quest
+  const completeQuest = useCallback((questId) => {
+    const quest = quests.find(q => q.id === questId);
+    if (!quest || quest.completed) return;
+
+    // Calculate rewards
+    let newXp = player.xp + quest.xp;
+    let newCoins = player.coins + quest.coins;
+    let newStats = { ...player.stats };
+
+    if (quest.statBonus) {
+      Object.keys(quest.statBonus).forEach(stat => {
+        newStats[stat] = (newStats[stat] || 0) + quest.statBonus[stat];
+      });
+    }
+
+    // Check level up
+    let updatedPlayer = { ...player, xp: newXp, coins: newCoins, stats: newStats };
+    const levelUpResult = checkLevelUp(newXp, player.level);
+    if (levelUpResult) {
+      updatedPlayer = { 
+        ...updatedPlayer, 
+        level: levelUpResult.level,
+        xp: levelUpResult.xp,
+        xpToNext: levelUpResult.xpToNext
+      };
+    }
+
+    // Mark as completed
+    const updatedQuests = quests.map(q => 
+      q.id === questId ? { ...q, completed: true } : q
+    );
+
+    setCompletedQuests(prev => [...prev, { ...quest, completedAt: new Date().toISOString() }]);
+    setPlayer(updatedPlayer);
+    setQuests(updatedQuests);
+
+    // For events: shift deadlines after completion
+    if (quest.type === 'event' && quest.duration) {
+      shiftDeadlines(quest.duration);
+    }
+
+    // Unlock next in chain (main & event)
+    if ((quest.type === 'main' || quest.type === 'event') && quest.chain) {
+      const nextOrder = quest.order + 1;
+      const existingNext = quests.find(q => q.chain === quest.chain && q.order === nextOrder);
+      
+      if (!existingNext) {
+        let nextQuestData = null;
+        
+        // Main quest chains
+        if (quest.type === 'main') {
+          if (quest.chain === 'tabletop' && nextOrder === 2) {
+            nextQuestData = {
+              id: `main-tabletop-2`,
+              type: 'main',
+              title: 'Правила настольной игры: Часть 2',
+              description: 'Написать правила для особых случаев и примеры (500 слов)',
+              xp: 50,
+              coins: 40,
+              statBonus: { creativity: 5, discipline: 3 },
+              completed: false,
+              dueDate: addDays(new Date().toISOString().split('T')[0], 5),
+              chain: 'tabletop',
+              order: 2
+            };
+          }
+          // Add more main chains as needed
+        }
+        
+        // Event chains
+        if (quest.type === 'event' && quest.steps && quest.order < quest.steps.length) {
+          const nextStep = quest.steps[quest.order];
+          nextQuestData = {
+            id: `${quest.id}-step-${nextOrder}`,
+            type: 'event',
+            title: nextStep.title,
+            description: nextStep.description,
+            xp: nextStep.xp || 30,
+            coins: nextStep.coins || 20,
+            statBonus: nextStep.stats || { willpower: 2 },
+            completed: false,
+            dueDate: new Date().toISOString().split('T')[0],
+            chain: quest.chain,
+            order: nextOrder,
+            steps: quest.steps,
+            duration: quest.duration,
+            isChain: true
+          };
+        }
+
+        if (nextQuestData) {
+          setQuests(prev => [...prev, nextQuestData]);
+        }
+      }
+    }
+  }, [quests, player, checkLevelUp, shiftDeadlines]);
+
+  // Edit event
+  const editEvent = (questId) => {
+    const quest = quests.find(q => q.id === questId);
+    if (!quest) return;
+    
+    setEditingEvent({
+      ...quest,
+      originalId: questId
+    });
+  };
+
+  // Save edited event
+  const saveEditedEvent = () => {
+    if (!editingEvent) return;
+    
+    setQuests(prev => prev.map(q => 
+      q.id === editingEvent.originalId 
+        ? { ...editingEvent, originalId: undefined }
+        : q
+    ));
+    
+    setEditingEvent(null);
+  };
+
+  // Delete event
+  const deleteEvent = (questId) => {
+    setQuests(prev => prev.filter(q => q.id !== questId));
+  };
+
+  // Add new event
+  const addEvent = () => {
+    const { title, description, xp, coins, duration, template, chainName, isChain, steps } = newEvent;
+    
+    if (template === 'custom' && !title.trim()) return;
+
+    let eventId = `event-${Date.now()}`;
+    let chainId = chainName || `chain-${Date.now()}`;
+    let stepsToUse = steps;
+
+    // Use template if selected
+    if (template !== 'custom') {
+      const tmpl = eventTemplates[template];
+      if (tmpl) {
+        chainId = `${template}-${Date.now()}`;
+        stepsToUse = tmpl.steps;
+      }
+    }
+
+    // Create first step/event
+    const firstEvent = {
+      id: eventId,
+      type: 'event',
+      title: template !== 'custom' ? stepsToUse[0].title : title,
+      description: template !== 'custom' ? stepsToUse[0].description : description,
+      xp: template !== 'custom' ? stepsToUse[0].xp : parseInt(xp) || 30,
+      coins: template !== 'custom' ? stepsToUse[0].coins : parseInt(coins) || 20,
+      statBonus: template !== 'custom' ? stepsToUse[0].stats : { willpower: 2 },
+      completed: false,
+      dueDate: gameTime.date,
+      chain: chainId,
+      order: 1,
+      steps: stepsToUse,
+      duration: parseInt(duration) || 1,
+      isChain: template !== 'custom' || isChain,
+      template: template !== 'custom' ? template : undefined
+    };
+
+    const newQuests = [firstEvent, ...quests];
+
+    // Add remaining steps for chains
+    if (stepsToUse.length > 1) {
+      for (let i = 1; i < stepsToUse.length; i++) {
+        const step = stepsToUse[i];
+        newQuests.push({
+          id: `${eventId}-step-${i+1}`,
+          type: 'event',
+          title: step.title,
+          description: step.description,
+          xp: step.xp || 30,
+          coins: step.coins || 20,
+          statBonus: step.stats || { willpower: 2 },
+          completed: false,
+          dueDate: gameTime.date,
+          chain: chainId,
+          order: i + 1,
+          steps: stepsToUse,
+          duration: parseInt(duration) || 1,
+          isChain: true,
+          template: template !== 'custom' ? template : undefined
+        });
+      }
+    }
+
+    setQuests(newQuests);
+    setNewEvent({
+      title: '',
+      description: '',
+      xp: 30,
+      coins: 20,
+      duration: 1,
+      template: 'custom',
+      chainName: '',
+      isChain: false,
+      steps: []
+    });
+  };
+
+  // Helper: get active quests by type (HIDE COMPLETED DAILIES until next day!)
+  const getActiveQuests = (type) => {
+    return quests.filter(q => {
+      // Skip completed quests
+      if (q.completed) return false;
+      
+      // Filter by type
+      if (type !== 'daily' && q.type === 'daily') return false;
+      if (type === 'daily' && q.type !== 'daily') return false;
+      
+      // Hide completed dailies — but only if their dueDate is today
+      // (if dueDate is in past, it's from previous day and should be hidden)
+      if (q.type === 'daily' && q.completed && q.dueDate <= gameTime.date) {
+        return false;
+      }
+      
+      return true;
+    });
+  };
+
+  // Group events by chain
+  const activeEvents = getActiveQuests('event');
+  const eventChains = {};
+  activeEvents.forEach(event => {
+    const key = event.chain || event.id;
+    if (!eventChains[key]) {
+      const template = event.template ? eventTemplates[event.template] : null;
+      eventChains[key] = {
+        name: template ? template.name : event.chain || 'Одиночный',
+        icon: template ? template.icon : Zap,
+        events: []
+      };
+    }
+    eventChains[key].events.push(event);
+  });
+
+  // Stats & progress
+  const dailyProgress = (() => {
+    const dailies = quests.filter(q => q.type === 'daily' && q.dueDate === gameTime.date);
+    const completed = dailies.filter(q => q.completed).length;
+    return { completed, total: dailies.length };
+  })();
+
+  // Format time countdown
+  const { hours, minutes, seconds } = timeUntilReset();
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-800 text-white">
+      {/* Notifications */}
+      <AnimatePresence>
+        {notifications.slice(0, 3).map(note => (
+          <motion.div
+            key={note.id}
+            initial={{ opacity: 0, y: -50 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -50 }}
+            transition={{ duration: 0.3 }}
+            className="fixed top-4 right-4 z-50 bg-amber-500 text-black px-4 py-2 rounded-lg shadow-lg flex items-center gap-2"
+          >
+            <div className="w-2 h-2 bg-black rounded-full animate-pulse" />
+            {note.message}
+          </motion.div>
+        ))}
+      </AnimatePresence>
+
+      {/* Header */}
+      <header className="bg-black/30 backdrop-blur-sm border-b border-purple-500/30">
+        <div className="container mx-auto px-4 py-4">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <div className="bg-gradient-to-r from-amber-400 to-orange-500 p-3 rounded-xl">
+                <Crown className="w-8 h-8 text-white" />
+              </div>
+              <div>
+                <h1 className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-amber-300 to-yellow-300">
+                  LifeCraft
+                </h1>
+                <p className="text-purple-200">Прокачай свою реальность</p>
+              </div>
+            </div>
+            
+            {/* Game Time */}
+            <div className="flex items-center gap-6">
+              <div className="text-center">
+                <div className="text-xs text-gray-400 mb-1">Игровая дата</div>
+                <div className="font-bold text-lg">{formatDeadline(gameTime.date)}</div>
+              </div>
+              <div className="text-center">
+                <div className="text-xs text-gray-400 mb-1 flex items-center gap-1">
+                  <Hourglass className="w-3 h-3" />
+                  До нового дня
+                </div>
+                <div className="font-mono text-lg bg-black/30 px-2 py-1 rounded">
+                  {String(hours).padStart(2, '0')}:
+                  {String(minutes).padStart(2, '0')}:
+                  {String(seconds).padStart(2, '0')}
+                </div>
+              </div>
+            </div>
+
+            {/* Player Stats */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="bg-black/40 rounded-lg p-3 text-center border border-purple-500/30">
+                <div className="flex items-center justify-center gap-1 mb-1">
+                  <TrophyIcon className="w-4 h-4 text-amber-400" />
+                  <span className="text-sm font-semibold">Ур. {player.level}</span>
+                </div>
+                <div className="w-16 h-1.5 bg-gray-700 rounded-full overflow-hidden">
+                  <div 
+                    className="h-full bg-gradient-to-r from-amber-400 to-yellow-500 rounded-full"
+                    style={{ width: `${(player.xp / (player.xpToNext || 100)) * 100}%` }}
+                  />
+                </div>
+              </div>
+              
+              <div className="bg-black/40 rounded-lg p-3 text-center border border-purple-500/30">
+                <div className="flex items-center justify-center gap-1 mb-1">
+                  <Star className="w-4 h-4 text-yellow-400" />
+                  <span className="text-sm">{player.xp}/{player.xpToNext || 100}</span>
+                </div>
+                <span className="text-xs text-gray-400">Опыт</span>
+              </div>
+              
+              <div className="bg-black/40 rounded-lg p-3 text-center border border-purple-500/30">
+                <div className="flex items-center justify-center gap-1 mb-1">
+                  <Coins className="w-4 h-4 text-amber-300" />
+                  <span className="text-sm">{player.coins}</span>
+                </div>
+                <span className="text-xs text-gray-400">Гроши</span>
+              </div>
+              
+              <div className="bg-black/40 rounded-lg p-3 text-center border border-purple-500/30">
+                <div className="flex items-center justify-center gap-1 mb-1">
+                  <CheckCircle className="w-4 h-4 text-green-400" />
+                  <span className="text-sm">{dailyProgress.completed}/{dailyProgress.total}</span>
+                </div>
+                <span className="text-xs text-gray-400">Ежедневные</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="container mx-auto px-4 py-6">
+        {/* Stats Overview */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
+          {Object.entries(player.stats).map(([key, value]) => {
+            const statNames = {
+              willpower: 'Воля',
+              intellect: 'Разум',
+              mastery: 'Статус',
+              discipline: 'Системность',
+              energy: 'Здоровье',
+              creativity: 'Творчество'
+            };
+            
+            const statIcons = {
+              willpower: Flame,
+              intellect: Brain,
+              mastery: Trophy,
+              discipline: Clock,
+              energy: Heart,
+              creativity: Palette
+            };
+            
+            const Icon = statIcons[key];
+            
+            return (
+              <div key={key} className="bg-black/30 backdrop-blur-sm rounded-xl p-4 border border-purple-500/20">
+                <div className="flex items-center gap-3 mb-2">
+                  <div className="bg-purple-600/30 p-2 rounded-lg">
+                    <Icon className="w-5 h-5 text-purple-300" />
+                  </div>
+                  <h3 className="font-semibold">{statNames[key]}</h3>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-2 bg-gray-700 rounded-full overflow-hidden">
+                    <div 
+                      className="h-full bg-gradient-to-r from-purple-500 to-pink-500 rounded-full"
+                      style={{ width: `${Math.min(100, value)}%` }}
+                    />
+                  </div>
+                  <span className="text-sm font-mono w-8">{value}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Tabs */}
+        <div className="flex flex-wrap gap-2 mb-6">
+          {[
+            { id: 'quests', label: 'Квесты', icon: ListTodo },
+            { id: 'rewards', label: 'Награды', icon: Award },
+            { id: 'events', label: 'Ивенты', icon: Zap }
+          ].map(tab => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all ${
+                  activeTab === tab.id
+                    ? 'bg-amber-500 text-black shadow-lg'
+                    : 'bg-black/30 hover:bg-black/50 border border-purple-500/30'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Quests Tab */}
+        {activeTab === 'quests' && (
+          <div className="space-y-6">
+            {Object.entries(questTypes)
+              .filter(([type]) => type !== 'event')
+              .map(([type, config]) => {
+                const Icon = config.icon;
+                const questsOfType = getActiveQuests(type);
+                if (questsOfType.length === 0) return null;
+                
+                return (
+                  <div key={type} className="bg-black/20 backdrop-blur-sm rounded-xl border border-purple-500/20 overflow-hidden">
+                    <div className={`${config.color} px-4 py-3 flex items-center justify-between`}>
+                      <div className="flex items-center gap-2">
+                        <Icon className="w-5 h-5" />
+                        <h2 className="font-bold text-lg">{config.name}</h2>
+                        <span className="bg-black/30 text-xs px-2 py-1 rounded-full">
+                          {questsOfType.length}
+                        </span>
+                      </div>
+                    </div>
+                    
+                    <div className="divide-y divide-purple-500/10">
+                      <AnimatePresence>
+                        {questsOfType.map(quest => (
+                          <motion.div
+                            key={quest.id}
+                            layout
+                            initial={{ opacity: 0, y: 10 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -10 }}
+                            className="p-4 hover:bg-black/10 transition-colors"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                              <div className="flex-1">
+                                <div className="flex items-start gap-3">
+                                  <div className={`mt-1 w-3 h-3 rounded-full ${
+                                    quest.flexible ? 'bg-yellow-400' : 
+                                    quest.isChain ? 'bg-purple-400' : 'bg-gray-400'
+                                  }`} />
+                                  <div>
+                                    <h3 className="font-semibold text-lg">
+                                      {quest.title}
+                                      {quest.isChain && (
+                                        <span className="ml-2 text-xs bg-purple-500/20 text-purple-300 px-2 py-0.5 rounded flex items-center gap-1">
+                                          <Link className="w-3 h-3" />
+                                          #{quest.order}
+                                        </span>
+                                      )}
+                                      {quest.healthRelated && (
+                                        <span className="ml-2 text-xs bg-green-500/20 text-green-300 px-2 py-0.5 rounded">
+                                          Здоровье
+                                        </span>
+                                      )}
+                                    </h3>
+                                    <p className="text-gray-300 text-sm mt-1">{quest.description}</p>
+                                    <div className="flex flex-wrap gap-2 mt-2">
+                                      <span className="flex items-center gap-1 bg-amber-500/20 text-amber-300 px-2 py-1 rounded text-xs">
+                                        <Star className="w-3 h-3" /> {quest.xp} Оп
+                                      </span>
+                                      <span className="flex items-center gap-1 bg-amber-400/20 text-amber-200 px-2 py-1 rounded text-xs">
+                                        <Coins className="w-3 h-3" /> {quest.coins} Г
+                                      </span>
+                                      {quest.statBonus && Object.entries(quest.statBonus).map(([stat, value]) => (
+                                        <span key={stat} className="flex items-center gap-1 bg-purple-500/20 text-purple-300 px-2 py-1 rounded text-xs">
+                                          +{value} {stat.slice(0, 3)}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                              
+                              <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                                <div className={`text-base font-medium whitespace-nowrap ${
+                                  isDeadlineSoon(quest.dueDate) ? 'text-yellow-300 animate-pulse' : 'text-gray-300'
+                                }`}>
+                                  <Calendar className="w-4 h-4 inline mr-1 mb-0.5" />
+                                  {formatDeadline(quest.dueDate)}
+                                </div>
+                                <div className="flex gap-2">
+                                  <button
+                                    onClick={() => completeQuest(quest.id)}
+                                    className="p-2 bg-green-600 hover:bg-green-500 rounded-lg transition-colors"
+                                    title="Выполнено"
+                                  >
+                                    <CheckCircle className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    onClick={() => completeQuest(quest.id)}
+                                    className="p-2 bg-gray-700 hover:bg-gray-600 rounded-lg transition-colors"
+                                    title="Отложить"
+                                  >
+                                    <RotateCcw className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </motion.div>
+                        ))}
+                      </AnimatePresence>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+
+        {/* Rewards Tab */}
+        {activeTab === 'rewards' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {rewards.map(reward => (
+              <div 
+                key={reward.id} 
+                className={`bg-black/30 backdrop-blur-sm rounded-xl p-4 border-2 transition-all cursor-pointer ${
+                  selectedReward?.id === reward.id 
+                    ? 'border-amber-400 bg-amber-400/10' 
+                    : 'border-purple-500/30 hover:border-amber-300/50'
+                }`}
+                onClick={() => setSelectedReward(reward)}
+              >
+                <div className="flex justify-between items-start mb-3">
+                  <h3 className="font-bold text-lg">{reward.name}</h3>
+                  <div className="flex items-center gap-1 bg-amber-500/20 text-amber-300 px-2 py-1 rounded">
+                    <Coins className="w-3 h-3" />
+                    <span>{reward.cost}</span>
+                  </div>
+                </div>
+                <p className="text-gray-400 text-sm mb-3">{reward.category}</p>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-1.5 bg-gray-700 rounded-full overflow-hidden">
+                    <div 
+                      className="h-full bg-gradient-to-r from-amber-500 to-yellow-500 rounded-full"
+                      style={{ width: `${Math.min(100, (player.coins / reward.cost) * 100)}%` }}
+                    />
+                  </div>
+                  <span className="text-xs font-mono">
+                    {player.coins >= reward.cost ? '?' : '?'}
+                  </span>
+                </div>
+              </div>
+            ))}
+            
+            {selectedReward && (
+              <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+                <div className="bg-gradient-to-br from-purple-900 to-indigo-900 rounded-2xl p-6 w-full max-w-md border border-amber-400/50">
+                  <h2 className="text-2xl font-bold mb-2 text-amber-300">Подтвердить награду</h2>
+                  <p className="text-xl font-semibold mb-4">{selectedReward.name}</p>
+                  <p className="text-gray-300 mb-6">Потратить {selectedReward.cost} Грошей?</p>
+                  
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => {
+                        setPlayer(p => ({ ...p, coins: p.coins - selectedReward.cost }));
+                        setSelectedReward(null);
+                      }}
+                      disabled={player.coins < selectedReward.cost}
+                      className={`flex-1 py-3 px-4 rounded-xl font-bold transition-all ${
+                        player.coins >= selectedReward.cost
+                          ? 'bg-amber-500 hover:bg-amber-400 text-black'
+                          : 'bg-gray-700 text-gray-500 cursor-not-allowed'
+                      }`}
+                    >
+                      Подтвердить
+                    </button>
+                    <button
+                      onClick={() => setSelectedReward(null)}
+                      className="px-4 py-3 bg-gray-700 hover:bg-gray-600 rounded-xl font-bold"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Events Tab */}
+        {activeTab === 'events' && (
+          <div className="space-y-6">
+            {/* New Event Form */}
+            <div className="bg-black/30 backdrop-blur-sm rounded-xl p-6 border border-purple-500/20">
+              <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
+                <Zap className="text-yellow-400" />
+                Создать Ивент
+              </h2>
+              
+              <div className="mb-4">
+                <label className="block text-sm text-gray-400 mb-2">Тип ивента</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                  <button
+                    onClick={() => setNewEvent(prev => ({ ...prev, template: 'custom' }))}
+                    className={`p-3 rounded-lg border text-left transition-colors ${
+                      newEvent.template === 'custom'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-black/40 border-purple-500/30 hover:border-amber-400/50'
+                    }`}
+                  >
+                    <div className="font-medium">Произвольный</div>
+                    <div className="text-xs text-gray-400">Настроить вручную</div>
+                  </button>
+                  
+                  {Object.entries(eventTemplates).map(([key, tmpl]) => {
+                    const Icon = tmpl.icon;
+                    return (
+                      <button
+                        key={key}
+                        onClick={() => setNewEvent(prev => ({ ...prev, template: key }))}
+                        className={`p-3 rounded-lg border text-left transition-colors ${
+                          newEvent.template === key
+                            ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                            : 'bg-black/40 border-purple-500/30 hover:border-purple-400/50'
+                        }`}
+                      >
+                        <div className="font-medium flex items-center gap-1">
+                          <Icon className="w-4 h-4" />
+                          {tmpl.name}
+                        </div>
+                        <div className="text-xs text-gray-400">{tmpl.duration} день</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {newEvent.template === 'custom' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                  <div>
+                    <label className="block text-sm text-gray-400 mb-1">Название</label>
+                    <input
+                      type="text"
+                      value={newEvent.title}
+                      onChange={(e) => setNewEvent(prev => ({ ...prev, title: e.target.value }))}
+                      className="w-full bg-black/50 border border-purple-500/30 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      placeholder="Новая заявка..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm text-gray-400 mb-1">Описание</label>
+                    <input
+                      type="text"
+                      value={newEvent.description}
+                      onChange={(e) => setNewEvent(prev => ({ ...prev, description: e.target.value }))}
+                      className="w-full bg-black/50 border border-purple-500/30 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      placeholder="Что нужно сделать"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm text-gray-400 mb-1">Длительность (дни)</label>
+                    <input
+                      type="number"
+                      value={newEvent.duration}
+                      min="1"
+                      max="7"
+                      onChange={(e) => setNewEvent(prev => ({ ...prev, duration: e.target.value }))}
+                      className="w-full bg-black/50 border border-purple-500/30 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm text-gray-400 mb-1">Гроши</label>
+                    <input
+                      type="number"
+                      value={newEvent.coins}
+                      min="5"
+                      onChange={(e) => setNewEvent(prev => ({ ...prev, coins: e.target.value }))}
+                      className="w-full bg-black/50 border border-purple-500/30 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <button
+                onClick={addEvent}
+                disabled={newEvent.template === 'custom' && !newEvent.title.trim()}
+                className="mt-2 w-full py-3 bg-yellow-600 hover:bg-yellow-500 rounded-xl font-bold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+              >
+                <Zap className="w-5 h-5" />
+                Создать Ивент
+              </button>
+            </div>
+
+            {/* Active Events */}
+            <div className="space-y-4">
+              <AnimatePresence>
+                {Object.entries(eventChains).map(([chainId, data]) => {
+                  const Icon = data.icon;
+                  return (
+                    <motion.div
+                      key={chainId}
+                      layout
+                      initial={{ opacity: 0, y: 20 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -20 }}
+                      className="bg-black/30 backdrop-blur-sm rounded-xl border border-purple-500/20 overflow-hidden"
+                    >
+                      <div className="bg-gradient-to-r from-yellow-600 to-amber-600 px-4 py-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <Icon className="w-5 h-5" />
+                            <h3 className="font-bold text-lg">{data.name}</h3>
+                            {data.events.length > 1 && (
+                              <span className="bg-black/30 text-xs px-2 py-0.5 rounded-full">
+                                {data.events.filter(e => !e.completed).length} из {data.events.length}
+                              </span>
+                            )}
+                            <span className="bg-black/30 text-xs px-2 py-0.5 rounded-full">
+                              {data.events[0].duration} день
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      
+                      <div className="divide-y divide-purple-500/10">
+                        {data.events
+                          .sort((a, b) => a.order - b.order)
+                          .map(quest => (
+                            <div 
+                              key={quest.id} 
+                              className={`p-4 transition-colors ${
+                                quest.completed ? 'bg-gray-800/30' : 'hover:bg-black/10'
+                              }`}
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                                <div className="flex-1">
+                                  <div className="flex items-start gap-3">
+                                    <div className={`mt-1 w-3 h-3 rounded-full ${
+                                      quest.completed ? 'bg-green-400' :
+                                      quest.isChain ? 'bg-purple-400 animate-pulse' : 'bg-yellow-400 animate-pulse'
+                                    }`} />
+                                    <div>
+                                      <div className="flex items-center gap-2 mb-1">
+                                        <h3 className="font-semibold text-lg text-yellow-300">
+                                          {quest.title}
+                                        </h3>
+                                        {quest.isChain && data.events.length > 1 && (
+                                          <span className="text-xs bg-purple-500/20 text-purple-300 px-2 py-0.5 rounded">
+                                            Шаг {quest.order}
+                                          </span>
+                                        )}
+                                        <span className="text-xs bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded flex items-center gap-1">
+                                          ? Приоритет
+                                        </span>
+                                      </div>
+                                      <p className="text-gray-300 text-sm">{quest.description}</p>
+                                      <div className="flex flex-wrap gap-2 mt-2">
+                                        <span className="flex items-center gap-1 bg-amber-500/20 text-amber-300 px-2 py-1 rounded text-xs">
+                                          <Star className="w-3 h-3" /> {quest.xp} Оп
+                                        </span>
+                                        <span className="flex items-center gap-1 bg-amber-400/20 text-amber-200 px-2 py-1 rounded text-xs">
+                                          <Coins className="w-3 h-3" /> {quest.coins} Г
+                                        </span>
+                                        {quest.statBonus && Object.entries(quest.statBonus).map(([stat, value]) => (
+                                          <span key={stat} className="flex items-center gap-1 bg-purple-500/20 text-purple-300 px-2 py-1 rounded text-xs">
+                                            +{value} {stat.slice(0, 3)}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                                
+                                <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                                  <div className={`text-base font-medium whitespace-nowrap ${
+                                    isDeadlineSoon(quest.dueDate) ? 'text-yellow-300 animate-pulse' : 'text-gray-300'
+                                  }`}>
+                                    <Calendar className="w-4 h-4 inline mr-1 mb-0.5" />
+                                    {formatDeadline(quest.dueDate)}
+                                  </div>
+                                  <div className="flex gap-1">
+                                    <button
+                                      onClick={() => editEvent(quest.id)}
+                                      className="p-2 bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
+                                      title="Редактировать"
+                                    >
+                                      <Edit3 className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      onClick={() => deleteEvent(quest.id)}
+                                      className="p-2 bg-red-600 hover:bg-red-500 rounded-lg transition-colors"
+                                      title="Удалить"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                    {!quest.completed && (
+                                      <button
+                                        onClick={() => completeQuest(quest.id)}
+                                        className="p-2 bg-green-600 hover:bg-green-500 rounded-lg transition-colors"
+                                        title="Выполнено"
+                                      >
+                                        <CheckCircle className="w-4 h-4" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </motion.div>
+                  );
+                })}
+              </AnimatePresence>
+
+              {activeEvents.length === 0 && (
+                <motion.div
+                  layout
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  className="bg-black/30 backdrop-blur-sm rounded-xl p-8 text-center border border-purple-500/20"
+                >
+                  <Zap className="w-12 h-12 mx-auto mb-3 text-yellow-400 opacity-70" />
+                  <h3 className="text-xl font-bold mb-2">Нет активных ивентов</h3>
+                  <p className="text-gray-400">Создайте срочное задание, когда возникнет</p>
+                </motion.div>
+              )}
+            </div>
+
+            {/* Edit Event Modal */}
+            {editingEvent && (
+              <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+                <div className="bg-gradient-to-br from-purple-900 to-indigo-900 rounded-2xl p-6 w-full max-w-md border border-amber-400/50">
+                  <h2 className="text-2xl font-bold mb-4 text-amber-300">Редактировать ивент</h2>
+                  
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-sm text-gray-400 mb-1">Название</label>
+                      <input
+                        type="text"
+                        value={editingEvent.title}
+                        onChange={(e) => setEditingEvent(prev => ({ ...prev, title: e.target.value }))}
+                        className="w-full bg-black/50 border border-purple-500/30 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm text-gray-400 mb-1">Описание</label>
+                      <input
+                        type="text"
+                        value={editingEvent.description}
+                        onChange={(e) => setEditingEvent(prev => ({ ...prev, description: e.target.value }))}
+                        className="w-full bg-black/50 border border-purple-500/30 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-sm text-gray-400 mb-1">Длительность (дни)</label>
+                        <input
+                          type="number"
+                          value={editingEvent.duration}
+                          min="1"
+                          onChange={(e) => setEditingEvent(prev => ({ ...prev, duration: parseInt(e.target.value) || 1 }))}
+                          className="w-full bg-black/50 border border-purple-500/30 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm text-gray-400 mb-1">Гроши</label>
+                        <input
+                          type="number"
+                          value={editingEvent.coins}
+                          min="0"
+                          onChange={(e) => setEditingEvent(prev => ({ ...prev, coins: parseInt(e.target.value) || 0 }))}
+                          className="w-full bg-black/50 border border-purple-500/30 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  
+                  <div className="flex gap-3 mt-6">
+                    <button
+                      onClick={saveEditedEvent}
+                      className="flex-1 py-3 px-4 bg-amber-500 hover:bg-amber-400 rounded-xl font-bold text-black"
+                    >
+                      Сохранить
+                    </button>
+                    <button
+                      onClick={() => setEditingEvent(null)}
+                      className="px-4 py-3 bg-gray-700 hover:bg-gray-600 rounded-xl font-bold"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t border-purple-500/20 mt-8 py-6">
+        <div className="container mx-auto px-4 text-center text-gray-400">
+          <p>Привет, Эттника! Твоя главная цель в LifeCraft: стать самым известным, востребованным и высокооплачиваемым художником-картографом в мире.</p>
+          <p className="mt-2 text-sm">
+            <span className="inline-flex items-center gap-1">
+              <Zap className="w-4 h-4 text-yellow-400" /> Ивенты имеют высший приоритет и сдвигают дедлайны творческих квестов
+            </span>
+            <br />
+            <span className="inline-flex items-center gap-1 mt-1">
+              <Clock className="w-4 h-4 text-blue-400" /> Ежедневные квесты скрываются после выполнения до следующего дня (03:00)
+            </span>
+          </p>
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+export default App;
